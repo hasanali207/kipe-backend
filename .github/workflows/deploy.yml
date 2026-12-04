@@ -1,4 +1,4 @@
-name: Cotex Platform Backend CI-CD
+name: Kipe Platform Backend CI-CD
 
 on:
   pull_request:
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cotex-platform-backend-deploy
+  group: kipe-platform-backend-deploy
   cancel-in-progress: false
 
 jobs:
@@ -34,11 +34,11 @@ jobs:
 
       - name: Generate Prisma Client
         env:
-          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/cotex_db?schema=public
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kipe_db?schema=public
         run: npx prisma generate
 
       - name: Lint
-        run: npm run lint | true
+        run: npm run lint --if-present
 
       - name: Build
         run: npm run build
@@ -69,8 +69,8 @@ jobs:
           file: ./Dockerfile
           push: true
           tags: |
-            docker.io/hasadevpro/cotext-backend:latest
-            docker.io/hasadevpro/cotext-backend:${{ github.sha }}
+            hasadevpro/kipe-backend:latest
+            hasadevpro/kipe-backend:${{ github.sha }}
 
   # ---------------- VPS DEPLOYMENT ----------------
   deploy:
@@ -80,7 +80,7 @@ jobs:
     environment: production
 
     steps:
-      - name: Deploy backend to VPS
+      - name: Deploy Kipe Backend to VPS
         uses: appleboy/ssh-action@v1.2.0
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -94,54 +94,49 @@ jobs:
           script: |
             set -eu
 
-            cd /opt/cotex-platform
+            cd /opt/cotex-platform/kipe
+
+            echo "Logging in to Docker Hub..."
 
             printf '%s' "$DOCKERHUB_TOKEN" |
               docker login docker.io \
-                -u "$DOCKERHUB_USERNAME" --password-stdin
+                -u "$DOCKERHUB_USERNAME" \
+                --password-stdin
 
-            echo "Starting PostgreSQL containers..."
+            echo "Pulling Kipe Backend image..."
 
-            docker compose up -d \
-              cotex-db \
-              intrad-db \
-              kipe-db
+            docker compose --env-file backend.env pull backend
 
-            echo "Pulling latest backend image..."
+            echo "Starting Kipe Database..."
 
-            docker compose pull \
-              cotext-backend-cotex \
-              cotext-backend-intrad \
-              cotext-backend-kipe
+            docker compose --env-file backend.env up -d db
 
-            echo "Running Cotex database migration..."
+            echo "Waiting for Kipe Database to become healthy..."
 
-            docker compose run --rm \
-              -e RUN_MIGRATIONS=true \
-              cotext-backend-cotex \
-              node -e "process.exit(0)"
+            for i in $(seq 1 30); do
+              STATUS=$(docker inspect \
+                --format='{{.State.Health.Status}}' kipe-db 2>/dev/null || true)
 
-            echo "Running Intrad database migration..."
+              if [ "$STATUS" = "healthy" ]; then
+                break
+              fi
 
-            docker compose run --rm \
-              -e RUN_MIGRATIONS=true \
-              cotext-backend-intrad \
-              node -e "process.exit(0)"
+              sleep 5
+            done
 
-            echo "Running Kipe database migration..."
+            STATUS=$(docker inspect \
+              --format='{{.State.Health.Status}}' kipe-db)
 
-            docker compose run --rm \
-              -e RUN_MIGRATIONS=true \
-              cotext-backend-kipe \
-              node -e "process.exit(0)"
+            if [ "$STATUS" != "healthy" ]; then
+              echo "Kipe Database is not healthy!"
+              exit 1
+            fi
 
-            echo "All migrations completed successfully."
+            echo "Deploying Kipe Backend..."
 
-            echo "Deploying all backend containers..."
+            docker compose --env-file backend.env up -d \
+              --no-deps backend
 
-            docker compose up -d --no-deps \
-              cotext-backend-cotex \
-              cotext-backend-intrad \
-              cotext-backend-kipe
+            echo "Kipe Backend deployment completed."
 
-            echo "Backend deployment completed."
+            docker ps --filter "name=kipe-backend"
