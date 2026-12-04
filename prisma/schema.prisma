@@ -1,0 +1,916 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================================================================
+// AUTH & USERS (kept from previous project)
+// =====================================================================
+
+model User {
+  id              String   @id @default(cuid())
+  name            String
+  email           String   @unique
+  password        String
+  phone           String?
+  role            UserRole @default(BRANCH_STAFF)
+  preferredLocale Locale   @default(EN)
+  isActive        Boolean  @default(true)
+  branchId        String?
+  branch          Branch?  @relation("BranchStaff", fields: [branchId], references: [id])
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  emailVerifiedAt DateTime?
+  refreshTokens       RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  customerProfile     Customer?            @relation("CustomerAccount")
+  createdShipments    Shipment[]           @relation("ShipmentCreator")
+  shipmentEvents      ShipmentEvent[]      @relation("EventCreator")
+  packageExceptions   PackageException[]   @relation("ExceptionReporter")
+  dispatchedTransfers ShipmentTransfer[]   @relation("TransferDispatcher")
+  receivedTransfers   ShipmentTransfer[]   @relation("TransferReceiver")
+  assignedDeliveries  Delivery[]           @relation("DeliveryAssignee")
+  deliveryAttempts    DeliveryAttempt[]    @relation("AttemptBy")
+  createdInvoices     Invoice[]            @relation("InvoiceCreator")
+  receivedPayments    Payment[]            @relation("PaymentReceiver")
+  auditLogs           AuditLog[]
+   reviewedAccountRequests AccountRequest[] @relation("AccountRequestReviewer")
+   assignedQuotes QuoteRequest[] @relation("QuoteAssignee")
+  @@index([role, isActive])
+  @@index([branchId])
+}
+model AccountRequest {
+  id            String               @id @default(cuid())
+  businessName  String
+  contactName   String
+  email         String
+  phone         String
+  street        String
+  city          String
+  state         String               // 2-letter US state code
+  zip           String
+  monthlyVolume String?              // "1-50" | "51-200" | "201-1000" | "1000+"
+  notes         String?
+  status        AccountRequestStatus @default(PENDING)
+  rejectReason  String?
+
+  // set on approval
+  customerId    String?
+  customer      Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  reviewedById  String?
+  reviewedBy    User?                @relation("AccountRequestReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt    DateTime?
+
+  ipAddress     String?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  @@index([status, createdAt])
+  @@index([email])
+}
+// Login sessions / devices. Only a SHA-256 hash of the refresh token is stored.
+model RefreshToken {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String   @unique
+  ipAddress  String?
+  userAgent  String?
+  deviceInfo String?
+  isRevoked  Boolean  @default(false)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([userId, isRevoked, expiresAt])
+}
+
+// Password recovery. Only a SHA-256 hash of the reset token is stored.
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+}
+
+// =====================================================================
+// COMPANY SETTINGS & CONFIGURATION (module L)
+// =====================================================================
+
+// Single-row table (id = "default")
+model CompanySetting {
+  id                String   @id @default("default")
+  companyName       String
+  logoUrl           String?
+  email             String?
+  phone             String?
+  address           String?
+  website           String?
+  defaultCurrency   String   @default("USD")
+  trackingPrefix    String   @default("AIL")
+  invoicePrefix     String   @default("INV")
+  paymentPrefix     String   @default("PAY")
+  customerPrefix    String   @default("CUS")
+  trackingTitle     String?
+  trackingSubtitle  String?
+  trackingPrimaryColor String?
+  trackingFooterText   String?
+  retentionDays     Int?
+  updatedAt         DateTime @updatedAt
+}
+
+// Configurable status flow / labels / public visibility
+model StatusSetting {
+  id             String         @id @default(cuid())
+  status         ShipmentStatus @unique
+  label          String
+  publicLabel    String?
+  description    String?
+  color          String?
+  sortOrder      Int            @default(0)
+  isException    Boolean        @default(false)
+  isPublicVisible Boolean       @default(true)
+  isActive       Boolean        @default(true)
+  notifyCustomer Boolean        @default(false)
+  updatedAt      DateTime       @updatedAt
+}
+
+// Shared counters for tracking / invoice / payment / customer / package numbers
+model Sequence {
+  key       String   @id
+  lastValue Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+// =====================================================================
+// BRANCHES, HUBS & WAREHOUSES (module G)
+// =====================================================================
+
+model Branch {
+  id        String     @id @default(cuid())
+  code      String     @unique
+  name      String
+  type      BranchType @default(BRANCH)
+  country   String
+  city      String
+  address   String?
+  phone     String?
+  email     String?
+  contactPerson String?
+  isActive  Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  staff                 User[]              @relation("BranchStaff")
+  locations             WarehouseLocation[]
+  originShipments       Shipment[]          @relation("ShipmentOrigin")
+  destinationShipments  Shipment[]          @relation("ShipmentDestination")
+  currentShipments      Shipment[]          @relation("ShipmentCurrentBranch")
+  events                ShipmentEvent[]
+  transfersFrom         ShipmentTransfer[]  @relation("TransferFrom")
+  transfersTo           ShipmentTransfer[]  @relation("TransferTo")
+
+  @@index([type, isActive])
+  @@index([country, city])
+}
+
+// Optional bin / shelf tracking inside a warehouse
+model WarehouseLocation {
+  id          String   @id @default(cuid())
+  branchId    String
+  branch      Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  code        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  packages    Package[]
+
+  @@unique([branchId, code])
+}
+
+// =====================================================================
+// CUSTOMERS & CONTACTS (module B)
+// =====================================================================
+
+model Customer {
+  id             String   @id @default(cuid())
+  customerNumber String   @unique
+  name           String
+  companyName    String?
+  phone          String
+  whatsapp       String?
+  email          String?
+  country        String?
+  city           String?
+  address        String?
+  notes          String?
+  isFrequent     Boolean  @default(false)
+  isActive       Boolean  @default(true)
+  // Optional customer portal login
+  userId         String?  @unique
+  user           User?    @relation("CustomerAccount", fields: [userId], references: [id], onDelete: SetNull)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  accountRequests AccountRequest[]
+  sentShipments     Shipment[]        @relation("ShipmentSender")
+  receivedShipments Shipment[]        @relation("ShipmentReceiver")
+  invoices          Invoice[]
+  notificationLogs  NotificationLog[]
+  quoteRequests QuoteRequest[]
+
+  @@index([name])
+  @@index([phone])
+  @@index([email])
+  @@index([isFrequent])
+}
+
+// =====================================================================
+// SERVICE TYPES & PRICING RULES (module I)
+// =====================================================================
+
+model ServiceType {
+  id            String      @id @default(cuid())
+  code          String      @unique
+  name          String
+  description   String?
+  cargoMode     CargoMode   @default(ROAD)
+  pricingType   PricingType @default(WEIGHT_BASED)
+  baseCharge    Decimal     @default(0) @db.Decimal(14, 2)
+  perKgRate     Decimal     @default(0) @db.Decimal(14, 2)
+  minCharge     Decimal     @default(0) @db.Decimal(14, 2)
+  handlingFee   Decimal     @default(0) @db.Decimal(14, 2)
+  insuranceRatePercent Decimal @default(0) @db.Decimal(6, 3)
+  estimatedDays Int?
+  isActive      Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  shipments Shipment[]
+
+  @@index([cargoMode, isActive])
+}
+
+// =====================================================================
+// SHIPMENTS (module C)
+// =====================================================================
+
+model Shipment {
+  id                   String               @id @default(cuid())
+  idempotencyKey       String?              @unique
+  trackingNumber       String               @unique
+  manualReference      String?              @unique
+  recordStatus         ShipmentRecordStatus @default(DRAFT)
+  status               ShipmentStatus       @default(BOOKED)
+
+  senderId             String
+  sender               Customer             @relation("ShipmentSender", fields: [senderId], references: [id])
+  receiverId           String
+  receiver             Customer             @relation("ShipmentReceiver", fields: [receiverId], references: [id])
+
+  originBranchId       String?
+  originBranch         Branch?              @relation("ShipmentOrigin", fields: [originBranchId], references: [id])
+  destinationBranchId  String?
+  destinationBranch    Branch?              @relation("ShipmentDestination", fields: [destinationBranchId], references: [id])
+  currentBranchId      String?
+  currentBranch        Branch?              @relation("ShipmentCurrentBranch", fields: [currentBranchId], references: [id])
+
+  originCountry        String?
+  originCity           String
+  destinationCountry   String?
+  destinationCity      String
+  pickupAddress        String?
+  deliveryAddress      String
+
+  serviceTypeId        String
+  serviceType          ServiceType          @relation(fields: [serviceTypeId], references: [id])
+  cargoMode            CargoMode            @default(ROAD)
+
+  bookingDate          DateTime             @default(now())
+  expectedDeliveryDate DateTime?
+  deliveredAt          DateTime?
+
+  cargoDescription     String
+  packageCount         Int                  @default(1)
+  totalWeight          Decimal              @default(0) @db.Decimal(12, 3)
+  length               Decimal?             @db.Decimal(10, 2)
+  width                Decimal?             @db.Decimal(10, 2)
+  height               Decimal?             @db.Decimal(10, 2)
+  declaredValue        Decimal?             @db.Decimal(14, 2)
+  currency             String               @default("USD")
+  handlingInstructions String?
+  internalNotes        String?              // never exposed publicly
+  cancellationReason   String?
+
+  createdById          String
+  createdBy            User                 @relation("ShipmentCreator", fields: [createdById], references: [id])
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  packages             Package[]
+  events               ShipmentEvent[]
+  transfers            ShipmentTransfer[]
+  deliveries           Delivery[]
+  charges              ChargeItem[]
+  invoices             Invoice[]
+  payments             Payment[]
+  notificationLogs     NotificationLog[]
+
+  @@index([status, recordStatus])
+  @@index([senderId])
+  @@index([receiverId])
+  @@index([originBranchId])
+  @@index([destinationBranchId])
+  @@index([currentBranchId, status])
+  @@index([serviceTypeId])
+  @@index([bookingDate])
+  @@index([expectedDeliveryDate, status])
+  @@index([createdById])
+}
+
+// =====================================================================
+// PACKAGES & CONSIGNMENT (module D, E)
+// =====================================================================
+
+model Package {
+  id                  String        @id @default(cuid())
+  shipmentId          String
+  shipment            Shipment      @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  packageNumber       String        @unique // barcode value
+  packageType         String?
+  quantity            Int           @default(1)
+  weight              Decimal       @default(0) @db.Decimal(12, 3)
+  length              Decimal?      @db.Decimal(10, 2)
+  width               Decimal?      @db.Decimal(10, 2)
+  height              Decimal?      @db.Decimal(10, 2)
+  contentsDescription String?
+  status              PackageStatus @default(NORMAL)
+  locationId          String?
+  location            WarehouseLocation? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  exceptions PackageException[]
+  events     ShipmentEvent[]
+
+  @@index([shipmentId])
+  @@index([status])
+  @@index([locationId])
+}
+
+// Damaged / missing / repacked records
+model PackageException {
+  id           String        @id @default(cuid())
+  packageId    String
+  package      Package       @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  type         PackageStatus
+  description  String?
+  reportedById String
+  reportedBy   User          @relation("ExceptionReporter", fields: [reportedById], references: [id])
+  createdAt    DateTime      @default(now())
+
+  @@index([packageId, createdAt])
+}
+
+// =====================================================================
+// TRACKING EVENTS & STATUS HISTORY (module F)
+// =====================================================================
+
+model ShipmentEvent {
+  id          String         @id @default(cuid())
+  shipmentId  String
+  shipment    Shipment       @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  packageId   String?
+  package     Package?       @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  status      ShipmentStatus
+  branchId    String?
+  branch      Branch?        @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  location    String?        // free-text location shown publicly if allowed
+  notes       String?        // internal note
+  publicNote  String?        // safe to show on public tracking page
+  isPublic    Boolean        @default(true)
+  eventTime   DateTime       @default(now())
+  createdById String
+  createdBy   User           @relation("EventCreator", fields: [createdById], references: [id])
+  createdAt   DateTime       @default(now())
+
+  @@index([shipmentId, eventTime])
+  @@index([status, eventTime])
+  @@index([branchId, eventTime])
+  @@index([packageId])
+}
+
+// =====================================================================
+// BRANCH-TO-BRANCH MOVEMENT (module G)
+// =====================================================================
+
+model ShipmentTransfer {
+  id              String         @id @default(cuid())
+  shipmentId      String
+  shipment        Shipment       @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  fromBranchId    String
+  fromBranch      Branch         @relation("TransferFrom", fields: [fromBranchId], references: [id])
+  toBranchId      String
+  toBranch        Branch         @relation("TransferTo", fields: [toBranchId], references: [id])
+  status          TransferStatus @default(DISPATCHED)
+  reference       String?        // vehicle / flight / vessel / manifest
+  notes           String?
+  dispatchedAt    DateTime       @default(now())
+  dispatchedById  String
+  dispatchedBy    User           @relation("TransferDispatcher", fields: [dispatchedById], references: [id])
+  receivedAt      DateTime?
+  receivedById    String?
+  receivedBy      User?          @relation("TransferReceiver", fields: [receivedById], references: [id])
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([shipmentId])
+  @@index([fromBranchId, status])
+  @@index([toBranchId, status])
+}
+
+// =====================================================================
+// DELIVERY & PROOF OF DELIVERY (module H)
+// =====================================================================
+
+model Delivery {
+  id              String         @id @default(cuid())
+  deliveryNumber  String         @unique
+  shipmentId      String
+  shipment        Shipment       @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
+  assignedToId    String?
+  assignedTo      User?          @relation("DeliveryAssignee", fields: [assignedToId], references: [id])
+  partnerName     String?        // external delivery partner
+  vehicle         String?
+  status          DeliveryStatus @default(ASSIGNED)
+  plannedDate     DateTime?
+  completedAt     DateTime?
+  recipientName   String?
+  signatureUrl    String?
+  photoUrl        String?
+  latitude        Decimal?       @db.Decimal(10, 7)
+  longitude       Decimal?       @db.Decimal(10, 7)
+  notes           String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  attempts DeliveryAttempt[]
+
+  @@index([shipmentId, status])
+  @@index([assignedToId, status])
+  @@index([plannedDate])
+}
+
+model DeliveryAttempt {
+  id            String         @id @default(cuid())
+  deliveryId    String
+  delivery      Delivery       @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  attemptNumber Int
+  status        AttemptStatus
+  failureReason String?
+  recipientName String?
+  signatureUrl  String?
+  photoUrl      String?
+  latitude      Decimal?       @db.Decimal(10, 7)
+  longitude     Decimal?       @db.Decimal(10, 7)
+  notes         String?
+  attemptedAt   DateTime       @default(now())
+  attemptedById String
+  attemptedBy   User           @relation("AttemptBy", fields: [attemptedById], references: [id])
+
+  @@unique([deliveryId, attemptNumber])
+}
+
+// =====================================================================
+// CHARGES, INVOICES & PAYMENTS (module I)
+// =====================================================================
+
+model ChargeItem {
+  id          String     @id @default(cuid())
+  shipmentId  String
+  shipment    Shipment   @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  type        ChargeType
+  description String?
+  amount      Decimal    @db.Decimal(14, 2)
+  createdAt   DateTime   @default(now())
+
+  @@index([shipmentId])
+}
+
+model Invoice {
+  id            String        @id @default(cuid())
+  invoiceNumber String        @unique
+  shipmentId    String
+  shipment      Shipment      @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
+  customerId    String
+  customer      Customer      @relation(fields: [customerId], references: [id])
+  status        InvoiceStatus @default(DRAFT)
+  currency      String        @default("USD")
+  subtotal      Decimal       @default(0) @db.Decimal(14, 2)
+  discount      Decimal       @default(0) @db.Decimal(14, 2)
+  tax           Decimal       @default(0) @db.Decimal(14, 2)
+  total         Decimal       @default(0) @db.Decimal(14, 2)
+  paidAmount    Decimal       @default(0) @db.Decimal(14, 2)
+  issueDate     DateTime      @default(now())
+  dueDate       DateTime?
+  notes         String?
+  createdById   String
+  createdBy     User          @relation("InvoiceCreator", fields: [createdById], references: [id])
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  items    InvoiceItem[]
+  payments Payment[]
+
+  @@index([shipmentId])
+  @@index([customerId, status])
+  @@index([status, dueDate])
+}
+
+model InvoiceItem {
+  id          String     @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  type        ChargeType
+  description String
+  quantity    Int        @default(1)
+  unitPrice   Decimal    @db.Decimal(14, 2)
+  amount      Decimal    @db.Decimal(14, 2)
+
+  @@index([invoiceId])
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  idempotencyKey String?       @unique
+  paymentNumber  String        @unique
+  invoiceId      String
+  invoice        Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  shipmentId     String
+  shipment       Shipment      @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
+  type           PaymentType   @default(PAYMENT)
+  method         PaymentMethod
+  status         PaymentStatus @default(COMPLETED)
+  amount         Decimal       @db.Decimal(14, 2)
+  paymentDate    DateTime      @default(now())
+  reference      String?
+  notes          String?
+  receivedById   String
+  receivedBy     User          @relation("PaymentReceiver", fields: [receivedById], references: [id])
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([invoiceId, status])
+  @@index([shipmentId])
+  @@index([paymentDate])
+}
+
+// =====================================================================
+// NOTIFICATIONS (module J)
+// =====================================================================
+
+model NotificationTemplate {
+  id        String            @id @default(cuid())
+  event     NotificationEvent
+  channel   NotificationChannel
+  subject   String?
+  body      String
+  isActive  Boolean           @default(true)
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  @@unique([event, channel])
+}
+
+model NotificationLog {
+  id          String              @id @default(cuid())
+  shipmentId  String?
+  shipment    Shipment?           @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  customerId  String?
+  customer    Customer?           @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  event       NotificationEvent
+  channel     NotificationChannel
+  recipient   String
+  subject     String?
+  body        String
+  status      NotificationStatus  @default(PENDING)
+  providerRef String?
+  error       String?
+  sentAt      DateTime?
+  createdAt   DateTime            @default(now())
+
+  @@index([shipmentId, createdAt])
+  @@index([customerId, createdAt])
+  @@index([status, createdAt])
+}
+
+// =====================================================================
+// AUDIT (module L)
+// =====================================================================
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  action    String
+  entity    String
+  entityId  String
+  oldData   Json?
+  newData   Json?
+  reason    String?
+  ipAddress String?
+  createdAt DateTime @default(now())
+
+  @@index([entity, entityId, createdAt])
+  @@index([userId, createdAt])
+}
+
+// Single row (id = "default"): website-only look, contact extras and SEO
+model WebsiteSetting {
+  id                String   @id @default("default")
+  logoDarkUrl       String?  // logo for dark backgrounds (footer)
+  faviconUrl        String?
+  primaryColor      String?  // e.g. #2563eb
+  secondaryColor    String?
+  whatsapp          String?
+  businessHours     String?  // e.g. "Mon–Fri 8am–6pm CT"
+  mapEmbedUrl       String?  // Google Maps embed URL for the contact page
+  socialLinks       Json?    // { facebook, instagram, linkedin, x, youtube, tiktok }
+  metaTitle         String?
+  metaDescription   String?
+  metaKeywords      String?
+  ogImageUrl        String?  // picture shown when the site is shared
+  googleAnalyticsId String?
+  updatedAt         DateTime @updatedAt
+}
+
+// Editable text / pictures of one part of the website, per language.
+// Keys come from SECTION_DEFINITIONS in website.constant.ts (home.hero, home.services ...).
+model WebsiteSection {
+  id         String   @id @default(cuid())
+  key        String
+  locale     Locale   @default(EN)
+  title      String?
+  subtitle   String?
+  body       String?
+  imageUrl   String?
+  buttonText String?
+  buttonUrl  String?
+  items      Json?    // [{ icon, title, text, value, imageUrl, url }]
+  isVisible  Boolean  @default(true)
+  updatedBy  String?  // user id (plain, no relation)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([key, locale])
+}
+
+// Uploaded pictures (logo, hero image ...), reusable across sections
+model WebsiteMedia {
+  id         String   @id @default(cuid())
+  url        String
+  fileName   String
+  mimeType   String
+  size       Int
+  alt        String?
+  uploadedBy String?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+
+
+model QuoteRequest {
+  id               String       @id @default(uuid())
+  quoteNumber      String       @unique
+  status           QuoteStatus  @default(NEW)
+  service          QuoteService
+
+  // who asked
+  name             String
+  companyName      String?
+  email            String?
+  phone            String
+
+  // what to move
+  origin           String?
+  destination      String?
+  weightKg         Decimal?     @db.Decimal(12, 2)
+  volumeM3         Decimal?     @db.Decimal(12, 3)
+  packageCount     Int?
+  goodsDescription String?
+  details          String?      @db.Text
+  preferredDate    DateTime?
+
+  // where it came from
+  locale           Locale       @default(FR)
+  source           String?
+  ipAddress        String?
+  userAgent        String?
+
+  // follow-up by staff
+  quotedAmount     Decimal?     @db.Decimal(14, 2)
+  currency         String?
+  internalNotes    String?      @db.Text
+  lostReason       String?
+  contactedAt      DateTime?
+  closedAt         DateTime?
+
+  assignedToId     String?
+  assignedTo       User?        @relation("QuoteAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+
+  customerId       String?
+  customer         Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@index([status, createdAt])
+  @@index([assignedToId])
+  @@index([customerId])
+  @@index([phone])
+  @@index([email])
+  @@index([ipAddress, createdAt])
+}
+
+
+// =====================================================================
+// ENUMS
+// =====================================================================
+enum AccountRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// 1) enum UserRole: add ACCOUNTANT
+enum UserRole {
+  OWNER
+  ADMIN
+  BRANCH_STAFF
+  DELIVERY_STAFF
+  ACCOUNTANT
+  CUSTOMER
+}
+
+// 2) enum Locale: French instead of Spanish (keep EN first)
+enum Locale {
+  EN
+  FR
+}
+
+// 3) New enums + model for website quote requests
+enum QuoteStatus {
+  NEW
+  CONTACTED
+  QUOTED
+  WON
+  LOST
+  SPAM
+}
+
+enum QuoteService {
+  AIR
+  SEA
+  ROAD
+  CUSTOMS
+  LOGISTICS
+  PURCHASE
+  OTHER
+}
+
+enum BranchType {
+  BRANCH
+  HUB
+  WAREHOUSE
+}
+
+enum CargoMode {
+  AIR
+  SEA
+  ROAD
+  MULTIMODAL
+}
+
+enum PricingType {
+  FLAT
+  WEIGHT_BASED
+}
+
+enum ShipmentRecordStatus {
+  DRAFT
+  BOOKED
+  CONFIRMED
+  CANCELLED
+}
+
+enum ShipmentStatus {
+  BOOKED
+  RECEIVED
+  PROCESSING
+  DISPATCHED
+  IN_TRANSIT
+  ARRIVED_AT_DESTINATION
+  OUT_FOR_DELIVERY
+  DELIVERED
+  ON_HOLD
+  DELAYED
+  FAILED_DELIVERY
+  DAMAGED
+  LOST
+  RETURNED
+  CANCELLED
+}
+
+enum PackageStatus {
+  NORMAL
+  DAMAGED
+  MISSING
+  REPACKED
+}
+
+enum TransferStatus {
+  DISPATCHED
+  RECEIVED
+  CANCELLED
+}
+
+enum DeliveryStatus {
+  ASSIGNED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  FAILED
+  CANCELLED
+}
+
+enum AttemptStatus {
+  SUCCESS
+  FAILED
+}
+
+enum ChargeType {
+  FREIGHT
+  HANDLING
+  PACKAGING
+  INSURANCE
+  OTHER
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  MOBILE_MONEY
+  CARD
+  CHEQUE
+  ONLINE_GATEWAY
+}
+
+enum PaymentType {
+  PAYMENT
+  REFUND
+  CORRECTION
+}
+
+enum PaymentStatus {
+  COMPLETED
+  REVERSED
+}
+
+enum NotificationEvent {
+  BOOKED
+  DISPATCHED
+  ARRIVED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  EXCEPTION
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  WHATSAPP
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
